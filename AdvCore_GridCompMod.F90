@@ -278,6 +278,12 @@ contains
       real(kind=REAL8), pointer :: DELPDRY(:,:,:) => null()
       logical, save :: first_call = .true.
 
+      ! Vertical grid for the tracer remap (computed once)
+      real(kind=REAL8), allocatable, save :: ak_r8(:), bk_r8(:)
+      real(kind=REAL8), save :: ptop_r8, pint_r8
+      integer :: ls
+      logical :: remap_to_met_ple
+
       _RETURN_UNLESS(AdvCore_Advection > 0)
 
       call MAPL_GridCompGet(gc, hconfig=hconfig, logger=logger, _RC)
@@ -367,12 +373,23 @@ contains
 
       ! Run FV3 advection
       call MAPL_GridCompGetResource(gc, "ADV_QSPLIT", QSPLIT, default=0, _RC)
+
+      if (.not. allocated(ak_r8)) then
+         allocate(ak_r8(lm+1), bk_r8(lm+1), _STAT)
+         call set_eta(lm, ls, ptop_r8, pint_r8, ak_r8, bk_r8)
+      end if
+
+      call MAPL_GridCompGetResource(gc, "ADV_REMAP_TO_MET_PLE", remap_to_met_ple, &
+           default=.false., _RC)
+
       call offline_tracer_advection(tracers, &
            real(PLE0, kind=FVPRC), xPLE1, &
            real(MFX, kind=FVPRC), real(MFY, kind=FVPRC), &
            real(CX, kind=FVPRC), real(CY, kind=FVPRC), &
            FV_Atm(1)%gridstruct, FV_Atm(1)%flagstruct, FV_Atm(1)%bd, FV_Atm(1)%domain, &
-           FV_Atm(1)%npx, FV_Atm(1)%npy, FV_Atm(1)%npz, nq, dt, QSPLIT)
+           FV_Atm(1)%npx, FV_Atm(1)%npy, FV_Atm(1)%npz, nq, dt, QSPLIT, &
+           ak=real(ak_r8, kind=FVPRC), bk=real(bk_r8, kind=FVPRC), &
+           ptop=real(ptop_r8, kind=FVPRC), remap_to_met_ple=remap_to_met_ple)
 
       ! Tracer Mass after advection
       if (rpt_mass) then
