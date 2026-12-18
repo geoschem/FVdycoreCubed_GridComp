@@ -1062,10 +1062,10 @@ contains
                ! here, and are converted to total air below if needed.
                if (AdvCore_Advection>0) then
                   call scale_tracers_by_pressure_ratio(tracers, DryPLE0, &
-                       DELPDRY, IM, JM, LM, NAdv)
+                       DELPDRY, BK, IM, JM, LM, NAdv)
                else
                   call scale_tracers_by_pressure_ratio(tracers, DryPLE1, &
-                       DELPDRY, IM, JM, LM, NAdv)
+                       DELPDRY, BK, IM, JM, LM, NAdv)
                endif
                DEALLOCATE( DELPDRY )
             endif
@@ -1680,59 +1680,71 @@ subroutine global_integral_vv (QG,Q,IM,JM,KM)
 
 end subroutine global_integral_vv
 
-subroutine scale_tracers_by_pressure_ratio (Q,PLE,DP,IM,JM,KM,NQ)
+subroutine scale_tracers_by_pressure_ratio (Q,PLE,DP,BK,IM,JM,KM,NQ)
 
       real(FVPRC), intent(INOUT)       :: Q(IM,JM,KM,NQ)
       real(FVPRC), intent(IN)          :: PLE(IM,JM,KM+1)
       real(FVPRC), intent(IN)          :: DP(IM,JM,KM)
+      real(FVPRC), intent(IN)          :: BK(KM+1)
       integer,     intent(IN)          :: IM,JM,KM,NQ
 
       ! Locals
       integer     :: i,j,k,n
-      real(FVPRC) :: dple, tmp
+      real(FVPRC) :: dple, tmp, rel_diff, max_rel_diff
       integer     :: num_scaled
 
       ! Relative tolerance below which PLE and DP are considered as
       ! identical (i.e. differences are only round-off) and therefore
       ! no scaling occurs. Such round-off differences are expected
-      ! due to unit differences (Pa vs hPa) in the gridded components
-      ! in which they are computed (GCHPctmEnv and GEOS-Chem).
-      !
-      ! NOTE: For now, do not tolerate any roundoff to exactly
-      ! conserve mass in the restart file and prevent differences
-      ! introduced to the benchmark (ewl, 11/10/26)
-      real(FVPRC), parameter :: TOL = 0.0_FVPRC
+      ! due to unit differences (Pa vs hPa) and order of operations
+      ! in the gridded components in which they are computed
+      ! (GCHPctmEnv and GEOS-Chem). Using a non-zero tolerance means
+      ! that breaking up a run in time does not introduce differences
+      ! from this scaling.
+      real(FVPRC), parameter :: TOL = 1.0e-10_FVPRC
 
       ! Initialize
-      num_scaled = 0
+      num_scaled   = 0
+      max_rel_diff = 0.0_FVPRC
 
       ! Loop over levels and tracers and apply scaling
       do k=1,KM
-      do j=1,JM
-      do i=1,IM
+         ! Only scale hybrid levels. In pure pressure levels (BK=0 at
+         ! both edges) the delta pressure is independent of surface
+         ! pressure, so restart and met delta pressures can differ
+         ! only by round-off.
+         if ( BK(k) == 0.0_FVPRC .and. BK(k+1) == 0.0_FVPRC ) cycle
 
-         dple = PLE(i,j,k+1) - PLE(i,j,k)
-         tmp = abs( dp(i,j,k) - dple )
-         if ( tmp < TOL * abs(dple) ) cycle
-         num_scaled = num_scaled + 1
-         do n=1,NQ
-            Q(i,j,k,n) = Q(i,j,k,n) * dp(i,j,k) / ( PLE(i,j,k+1) - PLE(i,j,k) )
+         do j=1,JM
+         do i=1,IM
+            dple = PLE(i,j,k+1) - PLE(i,j,k)
+            tmp = abs( dp(i,j,k) - dple )
+            rel_diff = tmp / abs(dple)
+            if ( rel_diff > max_rel_diff ) max_rel_diff = rel_diff
+            if ( tmp < TOL * abs(dple) ) cycle
+            num_scaled = num_scaled + 1
+            do n=1,NQ
+               Q(i,j,k,n) = Q(i,j,k,n) * dp(i,j,k) / dple
+            enddo
          enddo
-      enddo
-      enddo
+         enddo
       enddo
 
       if ( MAPL_Am_I_Root() ) then
+         write(6,*) ""
+         write(6,'(a,es12.4,a,es12.4)') " Restart file vs meteorology delta dry pressure:"// &
+              " max relative difference (root PET, hybrid levels) = ", &
+              max_rel_diff, ", tolerance = ", TOL
          if ( num_scaled > 0 ) then
-            write(6,*) ""
             write(6,*) "WARNING: Restart file delta pressure (DELP_DRY) and meteorology delta"
-            write(6,*) "pressure in the first timestep are different by greater than tolerance value"
-            write(6,*) "of 1e-12. Advected species concentrations in the restart file will therefore"
+            write(6,*) "pressure in the first timestep are different by greater than the tolerance"
+            write(6,*) "value. Advected species concentrations in the restart file will therefore"
             write(6,*) "be scaled by the pressure ratio in the first timestep before advection"
             write(6,*) "to conserve species mass. Edit GCHP.rc if you wish to turn off this scaling"
             write(6,*) "and initialize with the restart file concentration values unchanged."
-            write(6,*) ""
+            write(6,*) "Number of grid boxes scaled on root PET: ", num_scaled
          endif
+         write(6,*) ""
       endif
 
 end subroutine scale_tracers_by_pressure_ratio
